@@ -1,8 +1,0 @@
-.venv/
-.runtime.json
-.env
-__pycache__/
-.pytest_cache/
-*.log
-
-local-runtime/
