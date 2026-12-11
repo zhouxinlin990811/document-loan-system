@@ -7,7 +7,7 @@ import subprocess
 import sys
 import psycopg
 from psycopg import sql
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import db
 
 ROOT = Path(__file__).resolve().parent
@@ -37,23 +37,21 @@ def main():
     else:
         if (data / 'PG_VERSION').exists():
             raise SystemExit('Existing cluster found without local configuration; preserve it and restore .runtime.json.')
-        password = secrets.token_urlsafe(32)
+        admin_password = secrets.token_urlsafe(32)
+        app_password = secrets.token_urlsafe(32)
         config = {
             'SECRET_KEY': secrets.token_urlsafe(48),
             'APP_USERS': {'demo': 'SchoolDemo-2026!'},
             'DATABASE_URL': make_conninfo(host='127.0.0.1', port=54329, dbname='document_loan',
-                                           user='loan_app', password=secrets.token_urlsafe(32)),
+                                           user='loan_app', password=app_password),
             'TEST_DATABASE_URL': make_conninfo(host='127.0.0.1', port=54329, dbname='document_loan_test',
-                                                user='loan_app', password=''),
-            'ADMIN_DSN': make_conninfo(host='127.0.0.1', port=54329, dbname='postgres', user='loan_admin', password=password),
+                                                user='loan_app', password=app_password),
+            'ADMIN_DSN': make_conninfo(host='127.0.0.1', port=54329, dbname='postgres',
+                                      user='loan_admin', password=admin_password),
             'PORT': 8090, 'BIND_ADDRESS': '127.0.0.1', 'PG_BIN': str(tools),
         }
-        from psycopg.conninfo import conninfo_to_dict
-        app_password = conninfo_to_dict(config['DATABASE_URL'])['password']
-        config['TEST_DATABASE_URL'] = make_conninfo(config['TEST_DATABASE_URL'], password=app_password)
         CONFIG.write_text(json.dumps(config, indent=2), encoding='utf-8')
     if not (data / 'PG_VERSION').exists():
-        from psycopg.conninfo import conninfo_to_dict
         pwfile = WORK / 'postgres-init-password.txt'
         pwfile.write_text(conninfo_to_dict(config['ADMIN_DSN'])['password'], encoding='utf-8')
         try:
@@ -69,7 +67,6 @@ def main():
     if not running:
         run([tools / 'pg_ctl.exe', '-D', data, '-l', WORK / 'postgres-python.log',
              '-o', '-h 127.0.0.1 -p 54329', '-w', 'start'])
-    from psycopg.conninfo import conninfo_to_dict
     app_password = conninfo_to_dict(config['DATABASE_URL'])['password']
     with psycopg.connect(config['ADMIN_DSN'], autocommit=True) as connection:
         if not connection.execute("SELECT 1 FROM pg_roles WHERE rolname='loan_app'").fetchone():

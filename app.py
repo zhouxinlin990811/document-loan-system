@@ -10,6 +10,7 @@ import psycopg
 import db
 
 ROOT = Path(__file__).resolve().parent
+CSRF_HEADER = 'X-CSRF-Token'
 
 
 def configuration():
@@ -21,23 +22,29 @@ def configuration():
     return result
 
 
-def create_app(config=None):
-    app = Flask(__name__, static_url_path='/static')
-    app.config.update(configuration() if config is None else config)
+def load_password_hashes(config):
     for key in ('SECRET_KEY', 'DATABASE_URL', 'APP_USERS'):
-        if not app.config.get(key):
+        if not config.get(key):
             raise RuntimeError(f'{key} is required. See README.md or run setup_local.py.')
-    if len(app.config['SECRET_KEY']) < 32:
+    if len(config['SECRET_KEY']) < 32:
         raise RuntimeError('SECRET_KEY must contain at least 32 characters.')
-    users = app.config['APP_USERS']
+    users = config['APP_USERS']
     if isinstance(users, str):
         users = json.loads(users)
     if not isinstance(users, dict) or not users:
         raise RuntimeError('APP_USERS must be a JSON object of usernames and passwords.')
     for name, password in users.items():
-        if not re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name) or not isinstance(password, str) or len(password) < 12:
+        valid_name = re.fullmatch(r'[A-Za-z0-9._-]{1,64}', name)
+        valid_password = isinstance(password, str) and len(password) >= 12
+        if not valid_name or not valid_password:
             raise RuntimeError('Invalid username or password; use at least 12 characters for passwords.')
-    password_hashes = {name: generate_password_hash(password) for name, password in users.items()}
+    return {name: generate_password_hash(password) for name, password in users.items()}
+
+
+def create_app(config=None):
+    app = Flask(__name__, static_url_path='/static')
+    app.config.update(configuration() if config is None else config)
+    password_hashes = load_password_hashes(app.config)
     dummy_hash = generate_password_hash(secrets.token_urlsafe(24))
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
                       PERMANENT_SESSION_LIFETIME=timedelta(minutes=30), MAX_CONTENT_LENGTH=4096)
@@ -56,7 +63,7 @@ def create_app(config=None):
                 return jsonify(message='もう一度ログインしてください。'), 401
             return redirect(url_for('login'))
         if request.method not in {'GET', 'HEAD', 'OPTIONS'}:
-            value = request.headers.get('X-CSRF-Token') or request.form.get('_csrf')
+            value = request.headers.get(CSRF_HEADER) or request.form.get('_csrf')
             if not value or not secrets.compare_digest(str(value), session.get('csrf', '')):
                 return jsonify(message='画面を再読み込みしてお試しください。'), 403
 
@@ -65,25 +72,29 @@ def create_app(config=None):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['X-Frame-Options'] = 'DENY'
-        response.headers['Content-Security-Policy'] = "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; "
+            "frame-ancestors 'none'; form-action 'self'; base-uri 'self'"
+        )
         return response
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
-        notice = ''
-        status = 200
-        if request.method == 'POST':
-            name = request.form.get('username', '')
-            valid = check_password_hash(password_hashes.get(name, dummy_hash), request.form.get('password', ''))
-            if name in password_hashes and valid:
-                session.clear()
-                session['user'] = name
-                session.permanent = True
-                csrf()
-                return redirect('/')
+        if request.method != 'POST':
+            return render_template('login.html', csrf=csrf(), notice='')
+
+        name = request.form.get('username', '')
+        password = request.form.get('password', '')
+        valid = check_password_hash(password_hashes.get(name, dummy_hash), password)
+        if name not in password_hashes or not valid:
             notice = 'ユーザー名またはパスワードが正しくありません。'
-            status = 401
-        return render_template('login.html', csrf=csrf(), notice=notice), status
+            return render_template('login.html', csrf=csrf(), notice=notice), 401
+
+        session.clear()
+        session['user'] = name
+        session.permanent = True
+        csrf()
+        return redirect('/')
 
     @app.post('/logout')
     def logout():
@@ -96,24 +107,31 @@ def create_app(config=None):
 
     @app.get('/api/session')
     def current_session():
-        return jsonify(operator=session['user'], token=csrf(), header='X-CSRF-Token')
+        return jsonify(operator=session['user'], token=csrf(), header=CSRF_HEADER)
 
     @app.get('/api/loans')
     def list_loans():
         student = request.args.get('student', '')
         active = request.args.get('active', 'true')
+        document_type = request.args.get('document_type', '')
         if student and not re.fullmatch(r'[0-9]{1,20}', student):
             raise ValueError('学籍番号は1〜20桁の数字で入力してください。')
         if active not in {'true', 'false'}:
             raise ValueError('表示範囲が正しくありません。')
-        return jsonify(db.loans(app.config['DATABASE_URL'], student, active == 'true'))
+        if document_type not in {'', 'RESIDENCE_CARD', 'PASSPORT'}:
+            raise ValueError('証明書の種類が正しくありません。')
+        records = db.loans(
+            app.config['DATABASE_URL'], student, active == 'true', document_type
+        )
+        return jsonify(records)
 
     @app.post('/api/commands')
     def command():
         data = request.get_json(silent=True)
         if not isinstance(data, dict):
             raise ValueError('入力内容を確認してください。')
-        return jsonify(db.execute(app.config['DATABASE_URL'], data.get('command'), session['user']))
+        result = db.execute(app.config['DATABASE_URL'], data.get('command'), session['user'])
+        return jsonify(result)
 
     @app.errorhandler(ValueError)
     def bad_input(error):

@@ -72,6 +72,20 @@ def test_borrow_return_history(url):
     assert len(db.loans(url, '0000001', False)) == 3
 
 
+def test_document_filter_combines_with_student_and_status(client, url):
+    login(client)
+    db.execute(url, '0000001 在留カード passport', 'alice')
+    db.execute(url, '0000001 passport 返却', 'alice')
+    db.execute(url, '0000002 passport', 'alice')
+
+    query = '/api/loans?student=0000001&document_type=PASSPORT'
+    assert client.get(query).json == []
+    history = client.get(query + '&active=false').json
+    assert [(row['studentId'], row['documentType']) for row in history] == [('0000001', 'PASSPORT')]
+    assert history[0]['returnedAt']
+    assert client.get('/api/loans?document_type=unknown').status_code == 400
+
+
 def test_atomic_rejection(url):
     db.execute(url, '2507001 passport', 'alice')
     with pytest.raises(db.Conflict):

@@ -4,7 +4,6 @@ import sys
 import threading
 import time
 from pathlib import Path
-from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 import webbrowser
 
@@ -20,20 +19,23 @@ def main():
         try:
             with opener.open(url + 'login', timeout=1) as response:
                 return '証明書貸出管理'.encode() in response.read()
-        except (OSError, URLError):
+        except OSError:
             return False
+
+    def show_url():
+        print(f'Open {url}', flush=True)
+        if '--no-browser' not in sys.argv:
+            webbrowser.open(url)
 
     def open_when_ready():
         for _ in range(40):
             if ready():
-                print(f'Open {url}', flush=True)
-                if '--no-browser' not in sys.argv:
-                    webbrowser.open(url)
+                show_url()
                 return
             time.sleep(0.25)
 
     if ready():
-        open_when_ready()
+        show_url()
         return 0
 
     project = Path(__file__).resolve().parent
